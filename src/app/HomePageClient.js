@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-
 import { useEffect, useRef, useState } from "react";
 import {
   collection,
@@ -15,49 +14,55 @@ import { districtGroups } from "@/lib/locations";
 import DoctorPhoto from "@/components/DoctorPhoto";
 import { specialties, getSpecialtyLabel } from "@/lib/specialties";
 
+const PAGE_SIZE = 10;
+const FETCH_LIMIT = 50;
 
-
-export default function HomePage({ initialDoctors = [] }) {
+export default function HomePageClient({ initialDoctors = [] }) {
   const [district, setDistrict] = useState("সিলেট");
   const [specialty, setSpecialty] = useState("");
   const [search, setSearch] = useState("");
   const [doctors, setDoctors] = useState(initialDoctors);
-const [loading, setLoading] = useState(false);
-const [error, setError] = useState("");
-const [retry, setRetry] = useState(0);
-const skipFirstFetch = useRef(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [page, setPage] = useState(1);
 
-useEffect(() => {
-  if (skipFirstFetch.current) {
-    skipFirstFetch.current = false;
-    return;
-  }
+  const loadedKey = useRef("সিলেট:0");
+  const resultsRef = useRef(null);
 
-  let active = true;
+  useEffect(() => {
+    const requestKey = `${district}:${retry}`;
+
+    if (loadedKey.current === requestKey) return;
+
+    let active = true;
 
     async function loadDoctors() {
       setLoading(true);
       setDoctors([]);
       setError("");
+      setPage(1);
 
       try {
         const doctorsQuery = query(
           collection(db, "doctors"),
           where("status", "==", "published"),
           where("districts", "array-contains", district),
-          limit(50)
+          limit(FETCH_LIMIT)
         );
 
         const snapshot = await getDocsFromServer(doctorsQuery);
 
-        if (active) {
-          setDoctors(
-            snapshot.docs.map((document) => ({
-              ...document.data(),
-              id: document.id,
-            }))
-          );
-        }
+        if (!active) return;
+
+        setDoctors(
+          snapshot.docs.map((document) => ({
+            ...document.data(),
+            id: document.id,
+          }))
+        );
+
+        loadedKey.current = requestKey;
       } catch (err) {
         console.error("Docly doctors query failed", err);
 
@@ -76,14 +81,19 @@ useEffect(() => {
     };
   }, [district, retry]);
 
+  const searchText = search.trim().toLocaleLowerCase();
+
   const filteredDoctors = doctors.filter((doctor) => {
-    const chambers = (doctor.chambers || []).filter(
-      (chamber) => chamber.district === district
-    );
+    const chambers = Array.isArray(doctor.chambers)
+      ? doctor.chambers.filter(
+          (chamber) => chamber && chamber.district === district
+        )
+      : [];
 
     const text = [
       doctor.name,
       doctor.specialty,
+      getSpecialtyLabel(doctor.specialty),
       doctor.qualifications,
       ...chambers.flatMap((chamber) => [
         chamber.name,
@@ -96,15 +106,40 @@ useEffect(() => {
 
     return (
       (!specialty || doctor.specialty === specialty) &&
-      text.includes(search.trim().toLocaleLowerCase())
+      text.includes(searchText)
     );
   });
 
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredDoctors.length / PAGE_SIZE)
+  );
+
+  const currentPage = Math.min(page, totalPages);
+  const startIndex = (currentPage - 1) * PAGE_SIZE;
+
+  const visibleDoctors = filteredDoctors.slice(
+    startIndex,
+    startIndex + PAGE_SIZE
+  );
+
   const hasFilters = Boolean(search || specialty);
+  const bn = (value) => value.toLocaleString("bn-BD");
 
   function clearFilters() {
     setSearch("");
     setSpecialty("");
+    setPage(1);
+  }
+
+  function changePage(nextPage) {
+    if (nextPage < 1 || nextPage > totalPages) return;
+
+    setPage(nextPage);
+    resultsRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
   }
 
   return (
@@ -118,7 +153,6 @@ useEffect(() => {
             >
               +
             </span>
-
             <span className="text-2xl font-bold tracking-tight">
               Docly
             </span>
@@ -142,7 +176,9 @@ useEffect(() => {
         </header>
 
         <section aria-label="ডাক্তার খুঁজুন" className="py-5">
-          <h1 className="text-xl font-bold">কোথায় ডাক্তার খুঁজছেন?</h1>
+          <h1 className="text-xl font-bold">
+            কোথায় ডাক্তার খুঁজছেন?
+          </h1>
 
           <div className="mt-4 grid grid-cols-2 gap-3">
             <label className="min-w-0">
@@ -156,31 +192,43 @@ useEffect(() => {
                 }}
                 className={inputClass}
               >
-                {Object.entries(districtGroups).map(([division, districts]) => (
-                  <optgroup key={division} label={`${division} বিভাগ`}>
-                    {districts.map((item) => (
-                      <option key={item} value={item}>{item}</option>
-                    ))}
-                  </optgroup>
-                ))}
+                {Object.entries(districtGroups).map(
+                  ([division, districts]) => (
+                    <optgroup
+                      key={division}
+                      label={`${division} বিভাগ`}
+                    >
+                      {districts.map((item) => (
+                        <option key={item} value={item}>
+                          {item}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )
+                )}
               </select>
             </label>
 
             <label className="min-w-0">
-              <span className="text-sm font-medium">বিশেষজ্ঞতা</span>
+              <span className="text-sm font-medium">
+                বিশেষজ্ঞতা
+              </span>
 
               <select
                 value={specialty}
-                onChange={(event) => setSpecialty(event.target.value)}
+                onChange={(event) => {
+                  setSpecialty(event.target.value);
+                  setPage(1);
+                }}
                 className={inputClass}
               >
                 <option value="">সব বিশেষজ্ঞ</option>
 
                 {specialties.map((item) => (
-  <option key={item} value={item}>
-    {getSpecialtyLabel(item)}
-  </option>
-))}
+                  <option key={item} value={item}>
+                    {getSpecialtyLabel(item)}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
@@ -193,17 +241,20 @@ useEffect(() => {
             <input
               type="search"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
               placeholder="ডাক্তারের নাম, চেম্বার বা এলাকা…"
               className={inputClass}
             />
           </label>
         </section>
-      
 
         <section
+          ref={resultsRef}
           aria-label="ডাক্তারদের তালিকা"
-          className="border-t border-[#edf1ee] pt-5"
+          className="scroll-mt-4 border-t border-[#edf1ee] pt-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-semibold">
@@ -228,7 +279,6 @@ useEffect(() => {
           ) : error ? (
             <div className="my-5 rounded-2xl bg-[#f7f9f8] p-5">
               <p role="alert">{error}</p>
-
               <button
                 type="button"
                 onClick={() => setRetry((value) => value + 1)}
@@ -239,8 +289,20 @@ useEffect(() => {
             </div>
           ) : (
             <>
-              <p role="status" className="mt-2 text-sm text-[#66766e]">
-                পাওয়া গেছে {filteredDoctors.length}টি প্রোফাইল
+              <p
+                role="status"
+                className="mt-2 text-sm leading-6 text-[#66766e]"
+              >
+                {filteredDoctors.length > 0
+                  ? `${bn(filteredDoctors.length)}টি প্রোফাইলের মধ্যে ${bn(
+                      startIndex + 1
+                    )}–${bn(
+                      Math.min(
+                        startIndex + PAGE_SIZE,
+                        filteredDoctors.length
+                      )
+                    )} দেখাচ্ছে`
+                  : "কোনো প্রোফাইল পাওয়া যায়নি"}
               </p>
 
               {filteredDoctors.length === 0 ? (
@@ -250,7 +312,6 @@ useEffect(() => {
                       ? "এই জেলায় তথ্য এখনো যোগ করা হয়নি"
                       : "এই সার্চে ডাক্তার পাওয়া যায়নি"}
                   </h3>
-
                   <p className="mt-2 text-sm leading-7 text-[#66766e]">
                     {doctors.length === 0
                       ? "অন্য জেলা নির্বাচন করে দেখতে পারেন।"
@@ -258,74 +319,105 @@ useEffect(() => {
                   </p>
                 </div>
               ) : (
-                <div className="mt-4 grid gap-4 md:grid-cols-2">
-                  {filteredDoctors.map((doctor) => {
-                    const chambers = (doctor.chambers || []).filter(
-                      (chamber) => chamber.district === district
-                    );
+                <>
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    {visibleDoctors.map((doctor) => {
+                      const profileUrl = `/doctors/${encodeURIComponent(
+                        doctor.id
+                      )}`;
 
-                    
-                    const profileUrl =
-                      `/doctors/${encodeURIComponent(doctor.id)}`;
-
-                    return (
-                      <article
-                        key={doctor.id}
-                        className="min-w-0 rounded-2xl border border-[#e4eae7] p-4"
-                      >
-                        <div className="flex items-start gap-3">
-                          <DoctorPhoto
-                            src={doctor.photoUrl}
-                            name={doctor.name}
-                            size={64}
-                          />
-
-                          <div className="min-w-0 flex-1">
-                            <h3 className="break-words text-lg font-semibold leading-7">
-                              <Link
-                                href={profileUrl}
-                                className="hover:text-[#16735d] hover:underline"
-                              >
-                                {doctor.name}
-                              </Link>
-                            </h3>
-
-                            <p className="mt-1 text-sm font-medium text-[#16735d]">
-                              {doctor.specialty}
-                            </p>
-
-                            {doctor.qualifications && (
-                              <p className="mt-1 break-words text-sm leading-6 text-[#66766e]">
-                                {doctor.qualifications}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        
-                        <Link
-                          href={profileUrl}
-                          className="mt-4 flex min-h-11 items-center justify-center rounded-xl bg-[#edf6f1] px-4 py-3 text-sm font-semibold text-[#16735d] hover:bg-[#e0f0e7]"
+                      return (
+                        <article
+                          key={doctor.id}
+                          className="min-w-0 rounded-2xl border border-[#e4eae7] p-4"
                         >
-                          প্রোফাইল ও সিরিয়ালের তথ্য
-                        </Link>
-                      </article>
-                    );
-                  })}
-                </div>
+                          <div className="flex items-start gap-3">
+                            <DoctorPhoto
+                              src={doctor.photoUrl}
+                              name={doctor.name}
+                              size={64}
+                            />
+
+                            <div className="min-w-0 flex-1">
+                              <h3 className="break-words text-lg font-semibold leading-7">
+                                <Link
+                                  href={profileUrl}
+                                  className="hover:text-[#16735d] hover:underline"
+                                >
+                                  {doctor.name}
+                                </Link>
+                              </h3>
+
+                              <p className="mt-1 break-words text-sm font-medium text-[#16735d]">
+                                {doctor.specialty}
+                              </p>
+
+                              {doctor.qualifications && (
+                                <p className="mt-1 break-words text-sm leading-6 text-[#66766e]">
+                                  {doctor.qualifications}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <Link
+                            href={profileUrl}
+                            className="mt-4 flex min-h-11 items-center justify-center rounded-xl bg-[#edf6f1] px-4 py-3 text-sm font-semibold text-[#16735d] hover:bg-[#e0f0e7]"
+                          >
+                            প্রোফাইল ও সিরিয়ালের তথ্য
+                          </Link>
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  {totalPages > 1 && (
+                    <nav
+                      aria-label="ডাক্তারদের তালিকার পেজ"
+                      className="my-6"
+                    >
+                      <p
+                        aria-live="polite"
+                        className="mb-3 text-center text-sm text-[#66766e]"
+                      >
+                        পেজ {bn(currentPage)} / {bn(totalPages)}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => changePage(currentPage - 1)}
+                          disabled={currentPage === 1}
+                          className="min-h-12 rounded-xl border border-[#d7e1db] px-3 py-3 text-sm font-semibold text-[#16735d] hover:bg-[#f7f9f8] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          ← আগের পেজ
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => changePage(currentPage + 1)}
+                          disabled={currentPage === totalPages}
+                          className="min-h-12 rounded-xl bg-[#16735d] px-3 py-3 text-sm font-semibold text-white hover:bg-[#115b49] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {currentPage === totalPages
+                            ? "শেষ পেজ"
+                            : "See more →"}
+                        </button>
+                      </div>
+                    </nav>
+                  )}
+                </>
               )}
 
-              {doctors.length === 50 && (
-                <p className="mt-4 text-sm leading-6 text-[#66766e]">
-                  আপাতত প্রথম ৫০টি প্রোফাইল দেখানো হচ্ছে।
-                  সার্চ এই তালিকার মধ্যে কাজ করে।
+              {doctors.length === FETCH_LIMIT && (
+                <p className="my-4 text-sm leading-6 text-[#66766e]">
+                  এই জেলার প্রথম ৫০টি প্রোফাইল আনা হয়েছে।
+                  সার্চ ও পেজ এই তালিকার মধ্যে কাজ করছে।
                 </p>
               )}
             </>
           )}
         </section>
-
-        
       </div>
     </main>
   );
